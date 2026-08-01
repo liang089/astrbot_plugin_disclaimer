@@ -1,0 +1,57 @@
+{
+  "enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "总开关：是否启用免责协议功能"
+  },
+  "disclaimer_text": {
+    "type": "text",
+    "default": "",
+    "description": "免责协议内容。可用占位符：{username}（用户昵称，发送时自动替换）。保存后需重载插件生效，也可在插件页面中编辑。"
+  },
+  "agree_keywords": {
+    "type": "string",
+    "default": "同意,我同意,已同意,同意协议,接受",
+    "description": "同意关键词，逗号分隔"
+  },
+  "confirm_text": {
+    "type": "string",
+    "default": "✅ 已记录您的同意，感谢配合！",
+    "description": "用户同意后的确认回复"
+  },
+  "transfer_text": {
+    "type": "string",
+    "default": "",
+    "description": "转私聊/临时会话消息的开头引导语，留空则直接发送免责协议正文（推荐）"
+  },
+  "max_concurrent": {
+    "type": "int",
+    "default": 5,
+    "description": "每个群在时间窗口内最多同时开启的同意进程数"
+  },
+  "window_min": {
+    "type": "int",
+    "default": 5,
+    "description": "并发限制的时间窗口（分钟）"
+  },
+  "auto_scan_minutes": {
+    "type": "int",
+    "default": 0,
+    "description": "定时自动扫描间隔（分钟），0=关闭。自动向未签署成员私聊发送协议"
+  },
+  "temp_chat_denied_text": {
+    "type": "string",
+    "default": "该群禁止创建临时对话",
+    "description": "群内名额满需转私聊，但群禁止创建QQ临时会话时，在群内返回的提示语。可用占位符：{username}"
+  },
+  "use_temp_chat": {
+    "type": "bool",
+    "default": true,
+    "description": "使用 QQ 临时会话发送转私聊消息（无需加好友即可触达群成员，大群请保持开启）。关闭后改用普通私聊，仅对已是好友的用户有效。"
+  },
+  "scan_delay_seconds": {
+    "type": "float",
+    "default": 1.0,
+    "description": "扫描时每条私聊消息的发送间隔（秒），防 QQ 风控，大群建议 1-2 秒"
+  }
+}

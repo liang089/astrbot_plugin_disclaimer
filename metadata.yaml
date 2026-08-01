@@ -1,0 +1,10 @@
+name: astrbot_plugin_disclaimer
+display_name: 免责协议
+desc: 自动向群内/私聊用户发布免责协议，支持全局同意记录、白名单、群内并发限制（超限转私聊确认）、全群扫描覆盖老成员。
+version: v1.5.1
+author: YourName
+repo: https://github.com/YourName/astrbot_plugin_disclaimer
+short_desc: 免责协议自动发布与同意管理
+support_platforms:
+  - aiocqhttp
+astrbot_version: ">=4.25.1"

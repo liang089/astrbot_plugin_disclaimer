@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>免责协议</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="err-banner" class="err-banner hidden"></div>
+<div class="container">
+  <header>
+    <h1>📜 免责协议插件</h1>
+    <label class="switch" title="总开关（修改后点击保存生效）">
+      <input type="checkbox" id="enabled">
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section class="card">
+    <h2>免责协议内容</h2>
+    <textarea id="disclaimer-text" rows="10" placeholder="请输入免责协议内容..."></textarea>
+    <p class="hint">可用占位符：<code>{username}</code>（用户昵称，发送时自动替换）</p>
+  </section>
+
+  <section class="card">
+    <h2>同意与提示</h2>
+    <div class="form-group">
+      <label for="agree-keywords">同意关键词（逗号分隔）</label>
+      <input type="text" id="agree-keywords" placeholder="同意,我同意,已同意,同意协议,接受">
+    </div>
+    <div class="form-group">
+      <label for="confirm-text">同意成功回复</label>
+      <input type="text" id="confirm-text">
+    </div>
+    <div class="form-group">
+      <label for="transfer-text">转私聊引导语（可选，留空则直接发协议正文）</label>
+      <input type="text" id="transfer-text">
+    </div>
+    <div class="form-group">
+      <label for="temp-denied-text">群禁止临时会话时提示（群内返回，支持 {username}）</label>
+      <input type="text" id="temp-denied-text">
+    </div>
+    <div class="form-group">
+      <label><input type="checkbox" id="use-temp-chat" style="width:auto;margin-right:6px"> 转私聊使用 QQ 临时会话（临时对话）</label>
+      <p class="hint">临时会话无需添加好友即可触达群成员，大群请保持开启；关闭后改用普通私聊，仅对已是好友的用户有效。</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>并发限制</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="max-concurrent">每群同时进程数</label>
+        <input type="number" id="max-concurrent" min="1" value="5">
+      </div>
+      <div class="form-group">
+        <label for="window-min">时间窗口（分钟）</label>
+        <input type="number" id="window-min" min="1" value="5">
+      </div>
+    </div>
+    <p class="hint">每个群在时间窗口内最多同时开启「每群同时进程数」个同意进程，超出自动转移至 QQ 临时会话确认；若群禁止创建临时会话，则在群内返回提示。</p>
+  </section>
+
+  <section class="card">
+    <h2>自动扫描（覆盖群里没签的老成员）</h2>
+    <div class="form-group">
+      <label for="auto-scan">扫描间隔（分钟，0=关闭）</label>
+      <input type="number" id="auto-scan" min="0" value="0">
+    </div>
+    <div class="form-group">
+      <label for="scan-delay">每条私聊发送间隔（秒，防 QQ 风控，大群建议 1-2）</label>
+      <input type="number" id="scan-delay" min="0" step="0.1" value="1">
+    </div>
+    <p class="hint">定时扫描机器人所在的所有群，自动向尚未签署协议的成员（含长期不说话的老成员）<b>私聊</b>发送免责协议，不占用群内并发名额；同样受白名单豁免。也可由群主/管理员在群内发送 <code>/免责扫描</code> 立即触发；机器人被拉入新群时也会自动触发一次扫描。</p>
+  </section>
+
+  <div class="actions">
+    <button class="btn primary" id="btn-save">💾 保存配置</button>
+    <button class="btn" id="btn-refresh">🔄 刷新</button>
+  </div>
+
+  <section class="card">
+    <h2>白名单</h2>
+    <p class="hint">白名单内的群聊/个人完全免除免责条款。</p>
+    <div class="wl-form">
+      <select id="wl-type">
+        <option value="group">群聊</option>
+        <option value="user">个人</option>
+      </select>
+      <input type="text" id="wl-id" placeholder="群号 / QQ号">
+      <input type="text" id="wl-note" placeholder="备注（可选）">
+      <button class="btn primary" id="btn-wl-add">+ 添加</button>
+    </div>
+    <div id="wl-list" class="wl-list">
+      <div class="empty">加载中...</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>数据管理</h2>
+    <div class="stat-grid">
+      <div class="stat"><span class="stat-num" id="stat-agreed">0</span><span class="stat-label">已同意人数</span></div>
+      <div class="stat"><span class="stat-num" id="stat-pending">0</span><span class="stat-label">待确认进程</span></div>
+    </div>
+    <div id="group-slots" class="group-slots"></div>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="revoke-id">撤销某用户同意（QQ号）</label>
+        <input type="text" id="revoke-id" placeholder="QQ号">
+      </div>
+      <button class="btn" id="btn-revoke" style="align-self:flex-end">撤销</button>
+    </div>
+    <button class="btn danger" id="btn-reset">⚠️ 重置全部同意记录</button>
+  </section>
+
+  <p class="footer-hint">
+    触发方式：新人入群 / 群内未同意成员发言 / 私聊首次接触 / 手动发送 <code>/免责</code> / 管理员 <code>/免责扫描</code>（全群覆盖）<br>
+    用户回复「同意」即完成确认，全局生效（所有群与私聊无需重复确认）。
+  </p>
+</div>
+<div id="toast" class="toast"></div>
+
+<!-- 自定义确认弹窗（iframe 内 window.confirm 可能被拦截） -->
+<div id="confirm-overlay" class="overlay hidden">
+  <div class="modal">
+    <p id="confirm-msg"></p>
+    <div class="modal-btns">
+      <button class="btn" id="confirm-cancel">取消</button>
+      <button class="btn danger" id="confirm-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
