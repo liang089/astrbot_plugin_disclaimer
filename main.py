@@ -13,6 +13,8 @@
    （全部通过私聊发送，不占用群内并发名额）；也可开启定时自动扫描
    （auto_scan_minutes），周期性覆盖所有群的老成员
 7. 机器人被拉入新群时自动触发一次全群扫描（同样私聊发送）
+8. 未同意用户禁止使用 LLM：开启后，尚未同意（且不在白名单）的用户消息
+   不会触发 AI 回复（仅提示免责协议），回复「同意」后恢复正常使用
 
 兼容性：针对 AstrBot 4.26.x 的事件 API 编写（get_message_str 等），
 并做了多级回退以兼容其它小版本。
@@ -36,7 +38,7 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.web import error_response, json_response, request
 
 PLUGIN_NAME = "astrbot_plugin_disclaimer"
-PLUGIN_VERSION = "v1.5.1"
+PLUGIN_VERSION = "v1.6.0"
 
 DEFAULT_DISCLAIMER = (
     "【免责协议】\n"
@@ -57,7 +59,7 @@ DEFAULT_TEMP_DENIED = "该群禁止创建临时对话"
 # 配置键白名单（_conf_schema.json 与 Pages UI 共用）
 CFG_KEYS = {
     "enabled", "disclaimer_text", "agree_keywords", "confirm_text",
-    "transfer_text", "temp_chat_denied_text", "use_temp_chat",
+    "transfer_text", "temp_chat_denied_text", "use_temp_chat", "block_llm",
     "max_concurrent", "window_min", "auto_scan_minutes",
     "scan_delay_seconds",
 }
@@ -65,7 +67,7 @@ CFG_KEYS = {
 
 @register(PLUGIN_NAME, "YourName",
           "自动向群内/私聊用户发布免责协议，全局同意记录、白名单、群内并发限制",
-          "v1.5.1")
+          "v1.6.0")
 class DisclaimerPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -155,6 +157,7 @@ class DisclaimerPlugin(Star):
             "transfer_text": DEFAULT_TRANSFER,
             "temp_chat_denied_text": DEFAULT_TEMP_DENIED,
             "use_temp_chat": "1",
+            "block_llm": "1",
             "max_concurrent": "5",
             "window_min": "5",
             "auto_scan_minutes": "0",
@@ -455,6 +458,9 @@ class DisclaimerPlugin(Star):
             return
         self._record_agreement(user_id)
         yield event.plain_result(self._get_cfg("confirm_text", DEFAULT_CONFIRM))
+        if self._get_cfg_int("block_llm", 1) == 1:
+            # 消费 LLM 槽位：避免内置聊天处理器对「同意」再做一次 AI 回复
+            yield event.request_llm(prompt="系统消息：此消息已被处理，无需额外回复。")
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_group_join(self, event: AstrMessageEvent):
@@ -567,6 +573,34 @@ class DisclaimerPlugin(Star):
         if decision == "private":
             name = self._ev(event, "get_sender_name", "sender_name") or user_id
             yield event.plain_result(self._render_disclaimer(name))
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_block_llm(self, event: AstrMessageEvent):
+        """未同意免责协议的用户 → 禁止使用 LLM：吞掉 LLM 槽位，内置聊天处理器不再回复。
+
+        已同意 / 白名单 / 插件关闭 / 命令 均放行。协议正文由上方处理器发送
+        （或窗口期内刚发过，此处仅静默拦截）。
+        """
+        if self._get_cfg_int("block_llm", 1) != 1:
+            return
+        if self._get_cfg_int("enabled", 1) != 1:
+            return
+        raw = self._raw(event)
+        if not raw or raw.get("post_type") != "message" or raw.get("message_type") not in ("group", "private"):
+            return
+        text = self._ev(event, "get_message_str", "get_plain_text", "message_str").strip()
+        if text.startswith("/"):
+            return  # 命令不拦（命令本身不会触发 LLM 回复）
+        user_id = self._ev(event, "get_sender_id", "sender_id")
+        if not user_id:
+            return
+        group_id = self._ev(event, "get_group_id", "group_id") or None
+        if self._is_whitelisted(user_id, group_id):
+            return
+        if self._has_agreed(user_id):
+            return
+        # 未同意 → 消费 LLM 槽位（含空文本的图片/表情消息）
+        yield event.request_llm(prompt="系统消息：此消息已被处理，无需额外回复。")
 
     @filter.command("免责", alias={"disclaimer", "免责协议"})
     async def on_cmd_disclaimer(self, event: AstrMessageEvent):
@@ -724,6 +758,7 @@ class DisclaimerPlugin(Star):
                 "auto_scan_minutes": self._get_cfg_int("auto_scan_minutes", 0),
                 "use_temp_chat": self._get_cfg_int("use_temp_chat", 1) == 1,
                 "scan_delay_seconds": self._get_cfg_int("scan_delay_seconds", 1),
+                "block_llm": self._get_cfg_int("block_llm", 1) == 1,
             })
         except Exception as e:
             logger.error(f"[{PLUGIN_NAME}] api_get_config 异常: {e}")

@@ -53,5 +53,10 @@
     "type": "float",
     "default": 1.0,
     "description": "扫描时每条私聊消息的发送间隔（秒），防 QQ 风控，大群建议 1-2 秒"
+  },
+  "block_llm": {
+    "type": "bool",
+    "default": true,
+    "description": "未同意免责协议（且不在白名单）的用户禁止使用 LLM（AI 回复），仅提示免责协议；回复「同意」后恢复正常使用"
   }
 }

@@ -75,6 +75,7 @@
       $("transfer-text").value = c.transfer_text || "";
       $("temp-denied-text").value = c.temp_chat_denied_text || "";
       $("use-temp-chat").checked = c.use_temp_chat !== false;
+      $("block-llm").checked = c.block_llm !== false;
       $("max-concurrent").value = c.max_concurrent != null ? c.max_concurrent : 5;
       $("window-min").value = c.window_min != null ? c.window_min : 5;
       $("auto-scan").value = c.auto_scan_minutes != null ? c.auto_scan_minutes : 0;
@@ -96,6 +97,7 @@
         transfer_text: $("transfer-text").value,
         temp_chat_denied_text: $("temp-denied-text").value,
         use_temp_chat: $("use-temp-chat").checked,
+        block_llm: $("block-llm").checked,
         max_concurrent: parseInt($("max-concurrent").value || "5", 10),
         window_min: parseInt($("window-min").value || "5", 10),
         auto_scan_minutes: parseInt($("auto-scan").value || "0", 10),
