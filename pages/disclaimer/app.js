@@ -76,6 +76,10 @@
       $("temp-denied-text").value = c.temp_chat_denied_text || "";
       $("use-temp-chat").checked = c.use_temp_chat !== false;
       $("block-llm").checked = c.block_llm !== false;
+      $("reject-enabled").checked = c.reject_enabled !== false;
+      $("reject-keywords").value = c.reject_keywords || "";
+      $("reject-text").value = c.reject_text || "";
+      $("reject-self-restore").checked = c.reject_self_restore !== false;
       $("max-concurrent").value = c.max_concurrent != null ? c.max_concurrent : 5;
       $("window-min").value = c.window_min != null ? c.window_min : 5;
       $("auto-scan").value = c.auto_scan_minutes != null ? c.auto_scan_minutes : 0;
@@ -98,6 +102,10 @@
         temp_chat_denied_text: $("temp-denied-text").value,
         use_temp_chat: $("use-temp-chat").checked,
         block_llm: $("block-llm").checked,
+        reject_enabled: $("reject-enabled").checked,
+        reject_keywords: $("reject-keywords").value.trim(),
+        reject_text: $("reject-text").value,
+        reject_self_restore: $("reject-self-restore").checked,
         max_concurrent: parseInt($("max-concurrent").value || "5", 10),
         window_min: parseInt($("window-min").value || "5", 10),
         auto_scan_minutes: parseInt($("auto-scan").value || "0", 10),
@@ -158,10 +166,59 @@
     });
   }
 
+  async function loadRejected() {
+    var box = $("rej-list");
+    try {
+      var d = await bridge.apiGet("rejected");
+      var items = d.items || [];
+      if (!items.length) { box.innerHTML = '<div class="empty">暂无拒绝记录</div>'; return; }
+      box.innerHTML = items.map(function (it) {
+        var src = it.source && it.source !== "private" ? "群 " + esc(it.source) : "私聊";
+        return '<div class="wl-item">' +
+          '<span class="wl-type t-rej">已拒绝</span>' +
+          '<span class="wl-id">' + esc(it.user_id) + '</span>' +
+          '<span class="wl-note">' + src + (it.times > 1 ? ' · 拒绝 ' + it.times + ' 次' : '') + '</span>' +
+          '<span class="wl-time">' + fmtTime(it.rejected_at) + '</span>' +
+          '<button class="btn small" data-unrej-id="' + esc(it.user_id) + '">解除</button>' +
+          '</div>';
+      }).join("");
+    } catch (e) {
+      box.innerHTML = '<div class="empty" style="color:#e74c3c">加载失败: ' + esc(e.message) + '</div>';
+    }
+  }
+
+  async function addRejected() {
+    var id = $("rej-id").value.trim();
+    if (!id) { showToast("请输入QQ号", true); return; }
+    try {
+      await bridge.apiPost("rejected/add", { user_id: id, source: "manual" });
+      $("rej-id").value = "";
+      showToast("已标记为拒绝");
+      await loadRejected();
+      await loadStats();
+    } catch (e) {
+      showToast("标记失败: " + e.message, true);
+    }
+  }
+
+  async function deleteRejected(uid) {
+    var ok = await confirmDialog("确定解除用户 " + uid + " 的拒绝状态？解除后机器人会重新向其发送免责协议。");
+    if (!ok) return;
+    try {
+      await bridge.apiPost("rejected/delete", { user_id: uid });
+      showToast("已解除拒绝");
+      await loadRejected();
+      await loadStats();
+    } catch (e) {
+      showToast("解除失败: " + e.message, true);
+    }
+  }
+
   async function loadStats() {
     try {
       var s = await bridge.apiGet("stats");
       $("stat-agreed").textContent = s.agreed_count || 0;
+      $("stat-rejected").textContent = s.rejected_count || 0;
       $("stat-pending").textContent = s.pending_count || 0;
       var slots = s.group_slots || {};
       var keys = Object.keys(slots);
@@ -218,18 +275,24 @@
     }
     $("btn-save").addEventListener("click", saveConfig);
     $("btn-refresh").addEventListener("click", function () {
-      loadConfig(); loadWhitelist(); loadStats();
+      loadConfig(); loadWhitelist(); loadRejected(); loadStats();
     });
     $("btn-wl-add").addEventListener("click", addWhitelist);
     $("wl-list").addEventListener("click", function (e) {
       var btn = e.target.closest("button[data-del-type]");
       if (btn) deleteWhitelist(btn.dataset.delType, btn.dataset.delId);
     });
+    $("btn-rej-add").addEventListener("click", addRejected);
+    $("rej-list").addEventListener("click", function (e) {
+      var btn = e.target.closest("button[data-unrej-id]");
+      if (btn) deleteRejected(btn.dataset.unrejId);
+    });
     $("btn-revoke").addEventListener("click", revokeUser);
     $("btn-reset").addEventListener("click", resetAll);
 
     await loadConfig();
     await loadWhitelist();
+    await loadRejected();
     await loadStats();
   }
 

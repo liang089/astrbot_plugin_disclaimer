@@ -63,6 +63,7 @@ textarea { resize: vertical; line-height: 1.6; }
 .wl-type { padding: 2px 8px; border-radius: 10px; font-size: 12px; flex: none; }
 .t-group { background: #e0f2fe; color: #0369a1; }
 .t-user { background: #dcfce7; color: #15803d; }
+.t-rej { background: #fee2e2; color: #b91c1c; }
 .wl-id { font-weight: 600; flex: none; }
 .wl-note { color: #6b7280; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-time { color: #9ca3af; font-size: 11px; flex: none; }
@@ -74,6 +75,7 @@ textarea { resize: vertical; line-height: 1.6; }
   padding: 12px; text-align: center;
 }
 .stat-num { display: block; font-size: 22px; font-weight: 700; color: #00aeec; }
+.stat-num.danger { color: #e74c3c; }
 .stat-label { font-size: 12px; color: #6b7280; }
 .group-slots { margin-bottom: 12px; }
 .slot-item {

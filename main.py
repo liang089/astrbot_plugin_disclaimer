@@ -15,6 +15,10 @@
 7. 机器人被拉入新群时自动触发一次全群扫描（同样私聊发送）
 8. 未同意用户禁止使用 LLM：开启后，尚未同意（且不在白名单）的用户消息
    不会触发 AI 回复（仅提示免责协议），回复「同意」后恢复正常使用
+9. 拒绝功能：用户回复「拒绝」（关键词可配）即表示拒绝协议。拒绝后该用户被
+   全局完全过滤 —— 不再向其发送免责协议、不回复其任何消息、不触发 LLM，
+   静默忽略其全部信息。管理员可在 WebUI 解除，也可开启「允许自助恢复」
+   让用户通过回复「同意」或发送 /免责恢复 自行恢复
 
 兼容性：针对 AstrBot 4.26.x 的事件 API 编写（get_message_str 等），
 并做了多级回退以兼容其它小版本。
@@ -38,7 +42,7 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.web import error_response, json_response, request
 
 PLUGIN_NAME = "astrbot_plugin_disclaimer"
-PLUGIN_VERSION = "v1.6.0"
+PLUGIN_VERSION = "v1.7.0"
 
 DEFAULT_DISCLAIMER = (
     "【免责协议】\n"
@@ -56,18 +60,28 @@ DEFAULT_TRANSFER = ""
 
 DEFAULT_TEMP_DENIED = "该群禁止创建临时对话"
 
+# 拒绝功能默认值
+DEFAULT_REJECT_KEYWORDS = "拒绝,我拒绝,拒绝协议,不同意,不接受"
+
+DEFAULT_REJECT_TEXT = (
+    "❌ 已记录您的拒绝。\n"
+    "之后您发送的消息将不再收到本机器人的任何回复（该状态对所有群聊与私聊生效）。\n"
+    "如需恢复，可发送 /免责恢复 或联系群管理员。"
+)
+
 # 配置键白名单（_conf_schema.json 与 Pages UI 共用）
 CFG_KEYS = {
     "enabled", "disclaimer_text", "agree_keywords", "confirm_text",
     "transfer_text", "temp_chat_denied_text", "use_temp_chat", "block_llm",
     "max_concurrent", "window_min", "auto_scan_minutes",
     "scan_delay_seconds",
+    "reject_enabled", "reject_keywords", "reject_text", "reject_self_restore",
 }
 
 
 @register(PLUGIN_NAME, "YourName",
-          "自动向群内/私聊用户发布免责协议，全局同意记录、白名单、群内并发限制",
-          "v1.6.0")
+          "自动向群内/私聊用户发布免责协议，全局同意记录、拒绝后静默过滤、白名单、群内并发限制",
+          "v1.7.0")
 class DisclaimerPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -93,6 +107,9 @@ class DisclaimerPlugin(Star):
         context.register_web_api(f"/{P}/whitelist/delete", self.api_del_whitelist, ["POST"], "删除白名单")
         context.register_web_api(f"/{P}/stats", self.api_get_stats, ["GET"], "统计数据")
         context.register_web_api(f"/{P}/user/revoke", self.api_revoke_user, ["POST"], "撤销用户同意")
+        context.register_web_api(f"/{P}/rejected", self.api_get_rejected, ["GET"], "拒绝名单")
+        context.register_web_api(f"/{P}/rejected/add", self.api_add_rejected, ["POST"], "标记用户拒绝")
+        context.register_web_api(f"/{P}/rejected/delete", self.api_del_rejected, ["POST"], "解除用户拒绝")
         context.register_web_api(f"/{P}/reset", self.api_reset_all, ["POST"], "重置全部同意记录")
 
         logger.info(f"[{PLUGIN_NAME}] 插件已加载，数据库: {self.db_path}")
@@ -146,6 +163,11 @@ class DisclaimerPlugin(Star):
                 conn.execute("CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, agreed_at REAL)")
                 conn.execute("CREATE TABLE IF NOT EXISTS whitelist (id TEXT PRIMARY KEY, type TEXT, target_id TEXT, note TEXT, created_at REAL)")
                 conn.execute("CREATE TABLE IF NOT EXISTS pending (user_id TEXT, group_id TEXT, channel TEXT, created_at REAL, PRIMARY KEY (user_id, group_id))")
+                # 拒绝表：记录已拒绝协议的用户，其消息将被完全静默过滤
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS rejected ("
+                    "user_id TEXT PRIMARY KEY, rejected_at REAL, source TEXT, times INTEGER DEFAULT 1)"
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -162,6 +184,10 @@ class DisclaimerPlugin(Star):
             "window_min": "5",
             "auto_scan_minutes": "0",
             "scan_delay_seconds": "1",
+            "reject_enabled": "1",
+            "reject_keywords": DEFAULT_REJECT_KEYWORDS,
+            "reject_text": DEFAULT_REJECT_TEXT,
+            "reject_self_restore": "1",
         }
         for k, v in defaults.items():
             self._execute("INSERT OR IGNORE INTO config(key, value) VALUES(?,?)", (k, v))
@@ -290,16 +316,75 @@ class DisclaimerPlugin(Star):
                 return True
         return False
 
+    # ---------- 拒绝（静默过滤） ----------
+
+    @staticmethod
+    def _split_keywords(raw: str, default: str) -> list:
+        return [k.strip() for k in (raw or default).split(",") if k.strip()]
+
+    def _matches_reject(self, text: str) -> bool:
+        """判断文本是否为拒绝表达。"""
+        for kw in self._split_keywords(
+            self._get_cfg("reject_keywords", DEFAULT_REJECT_KEYWORDS),
+            DEFAULT_REJECT_KEYWORDS,
+        ):
+            idx = text.find(kw)
+            if idx >= 0:
+                # 排除「不拒绝 / 不反对」等否定表达
+                if idx > 0 and text[idx - 1] == "不":
+                    continue
+                return True
+        return False
+
+    def _has_rejected_record(self, user_id: str) -> bool:
+        """数据库中是否存在拒绝记录（不受功能开关影响）。"""
+        if not user_id:
+            return False
+        return bool(self._query("SELECT 1 FROM rejected WHERE user_id=?", (user_id,)))
+
+    def _is_rejected(self, user_id: str) -> bool:
+        """用户是否处于「已拒绝 → 完全静默过滤」状态（拒绝功能关闭时视为未拒绝）。"""
+        if not user_id:
+            return False
+        if self._get_cfg_int("reject_enabled", 1) != 1:
+            return False
+        return self._has_rejected_record(user_id)
+
+    def _record_rejection(self, user_id: str, source: str = ""):
+        """记录（或重复记录）用户拒绝，并清除其同意状态与待确认进程。"""
+        if not user_id:
+            return
+        row = self._query("SELECT times FROM rejected WHERE user_id=?", (user_id,))
+        times = (row[0][0] if row and row[0][0] else 0) + 1
+        self._execute(
+            "INSERT OR REPLACE INTO rejected(user_id, rejected_at, source, times) VALUES(?,?,?,?)",
+            (user_id, time.time(), source or "", times),
+        )
+        # 拒绝优先于同意：撤销此前可能存在的同意记录
+        self._execute("DELETE FROM users WHERE user_id=?", (user_id,))
+        self._execute("DELETE FROM pending WHERE user_id=?", (user_id,))
+
+    def _clear_rejection(self, user_id: str) -> bool:
+        """解除用户拒绝状态。"""
+        if not user_id:
+            return False
+        if not self._has_rejected_record(user_id):
+            return False
+        self._execute("DELETE FROM rejected WHERE user_id=?", (user_id,))
+        return True
+
     def _decide_flow(self, user_id: str, group_id=None, force_private: bool = False) -> str:
         """
         决定免责协议流程走向。
-        返回: disabled / exempt / agreed / skip / group / private
+        返回: disabled / rejected / exempt / agreed / skip / group / private
         force_private=True（扫描场景）：群内流程也一律走私聊，不占用群内并发名额。
         """
         if not user_id:
             return "disabled"
         if self._get_cfg_int("enabled", 1) != 1:
             return "disabled"
+        if self._is_rejected(user_id):
+            return "rejected"  # 已拒绝：不再向其发送协议
         if self._is_whitelisted(user_id, group_id):
             return "exempt"
         if self._has_agreed(user_id):
@@ -434,7 +519,8 @@ class DisclaimerPlugin(Star):
             return None
 
     # ---------- 消息事件处理 ----------
-    # 注意：同一 Star 内处理器按定义顺序调用，on_agree 必须放在通用处理器之前
+    # 注意：同一 Star 内处理器按定义顺序调用，
+    # on_agree / on_reject 必须放在其它通用处理器之前
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_agree(self, event: AstrMessageEvent):
@@ -454,13 +540,62 @@ class DisclaimerPlugin(Star):
         group_id = self._ev(event, "get_group_id", "group_id") or None
         if self._is_whitelisted(user_id, group_id):
             return
+        # 已拒绝用户：仅在允许「自助恢复」时，才用「同意」解除拒绝状态
+        if self._is_rejected(user_id) and self._get_cfg_int("reject_self_restore", 1) != 1:
+            return
         if self._has_agreed(user_id):
             return
+        if self._has_rejected_record(user_id):
+            self._clear_rejection(user_id)
+            logger.info(f"[{PLUGIN_NAME}] 用户 {user_id} 回复同意，已解除拒绝状态")
         self._record_agreement(user_id)
         yield event.plain_result(self._get_cfg("confirm_text", DEFAULT_CONFIRM))
         if self._get_cfg_int("block_llm", 1) == 1:
             # 消费 LLM 槽位：避免内置聊天处理器对「同意」再做一次 AI 回复
             yield event.request_llm(prompt="系统消息：此消息已被处理，无需额外回复。")
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_reject(self, event: AstrMessageEvent):
+        """拒绝关键词处理：记录拒绝后，该用户被完全静默过滤。
+
+        过滤范围（拒绝后）：不再发送免责协议、不回复任何普通消息、不触发 LLM。
+        保留的入口（属于用户显式操作）：/免责 可查看状态、/免责恢复 可自助恢复。
+        """
+        if self._get_cfg_int("reject_enabled", 1) != 1:
+            return
+        if self._get_cfg_int("enabled", 1) != 1:
+            return
+        self._capture_bot(event)
+        raw = self._raw(event)
+        if not raw or raw.get("post_type") != "message" or raw.get("message_type") not in ("group", "private"):
+            return
+        text = self._ev(event, "get_message_str", "get_plain_text", "message_str").strip()
+        if not text or text.startswith("/"):
+            return
+        if self._matches_agree(text):
+            return  # 「同意」优先，避免被拒绝关键词抢走
+        if not self._matches_reject(text):
+            return
+        user_id = self._ev(event, "get_sender_id", "sender_id")
+        if not user_id:
+            return
+        group_id = self._ev(event, "get_group_id", "group_id") or None
+        if self._is_whitelisted(user_id, group_id):
+            return
+        if self._has_rejected_record(user_id):
+            return  # 已处于静默过滤状态：不再回复，保持完全静默
+        self._record_rejection(user_id, group_id or "private")
+        logger.info(
+            f"[{PLUGIN_NAME}] 用户 {user_id} 拒绝免责协议（来源 {group_id or '私聊'}），已进入静默过滤"
+        )
+        reject_text = self._render(
+            self._get_cfg("reject_text", DEFAULT_REJECT_TEXT),
+            self._ev(event, "get_sender_name", "sender_name"),
+        )
+        if reject_text.strip():
+            yield event.plain_result(reject_text)
+        # 消费 LLM 槽位：避免内置聊天处理器再对「拒绝」做一次 AI 回复
+        yield event.request_llm(prompt="系统消息：此消息已被处理，无需额外回复。")
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_group_join(self, event: AstrMessageEvent):
@@ -500,6 +635,8 @@ class DisclaimerPlugin(Star):
             return
 
         # 普通成员入群流程
+        if self._is_rejected(user_id):
+            return  # 已拒绝：静默过滤，不再向其发送协议
         sender = raw.get("sender") or {}
         name = str(sender.get("card") or sender.get("nickname") or "")
         decision = self._decide_flow(user_id, group_id)
@@ -545,6 +682,8 @@ class DisclaimerPlugin(Star):
         user_id = self._ev(event, "get_sender_id", "sender_id")
         if not user_id:
             return
+        if self._is_rejected(user_id):
+            return  # 已拒绝：完全静默过滤，不提示协议、不回复
         name = self._ev(event, "get_sender_name", "sender_name") or user_id
         decision = self._decide_flow(user_id, group_id)
         if decision == "group":
@@ -569,6 +708,8 @@ class DisclaimerPlugin(Star):
         user_id = self._ev(event, "get_sender_id", "sender_id")
         if not user_id:
             return
+        if self._is_rejected(user_id):
+            return  # 已拒绝：完全静默过滤，不提示协议、不回复
         decision = self._decide_flow(user_id, None)
         if decision == "private":
             name = self._ev(event, "get_sender_name", "sender_name") or user_id
@@ -576,13 +717,15 @@ class DisclaimerPlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_block_llm(self, event: AstrMessageEvent):
-        """未同意免责协议的用户 → 禁止使用 LLM：吞掉 LLM 槽位，内置聊天处理器不再回复。
+        """吞掉 LLM 槽位，使内置聊天处理器不再回复。
+
+        - 已拒绝用户：无条件拦截（不受 block_llm / 白名单/ 是否同意影响），
+          实现「拒绝后过滤其所有信息」的彻底静默
+        - 未同意用户：开启 block_llm 时拦截
 
         已同意 / 白名单 / 插件关闭 / 命令 均放行。协议正文由上方处理器发送
         （或窗口期内刚发过，此处仅静默拦截）。
         """
-        if self._get_cfg_int("block_llm", 1) != 1:
-            return
         if self._get_cfg_int("enabled", 1) != 1:
             return
         raw = self._raw(event)
@@ -593,6 +736,12 @@ class DisclaimerPlugin(Star):
             return  # 命令不拦（命令本身不会触发 LLM 回复）
         user_id = self._ev(event, "get_sender_id", "sender_id")
         if not user_id:
+            return
+        # 已拒绝 → 完全静默：无条件消费 LLM 槽位
+        if self._is_rejected(user_id):
+            yield event.request_llm(prompt="系统消息：此消息已被处理，无需额外回复。")
+            return
+        if self._get_cfg_int("block_llm", 1) != 1:
             return
         group_id = self._ev(event, "get_group_id", "group_id") or None
         if self._is_whitelisted(user_id, group_id):
@@ -611,6 +760,13 @@ class DisclaimerPlugin(Star):
             return
         group_id = self._ev(event, "get_group_id", "group_id") or None
         name = self._ev(event, "get_sender_name", "sender_name") or user_id
+        if self._has_rejected_record(user_id):
+            hint = ("发送 /免责恢复 可恢复。" if self._get_cfg_int("reject_self_restore", 1) == 1
+                    else "如需恢复请联系群管理员。")
+            yield event.plain_result(
+                f"您已拒绝免责协议，当前处于静默过滤状态（机器人不会回复您的消息）。{hint}"
+            )
+            return
         decision = self._decide_flow(user_id, group_id)
         if decision == "group":
             yield event.chain_result([Plain(text=self._render_disclaimer(name))])
@@ -630,6 +786,23 @@ class DisclaimerPlugin(Star):
         elif decision == "disabled":
             yield event.plain_result("免责协议功能已关闭。")
         # decision == "skip"：窗口期内已发送，不重复
+
+    @filter.command("免责恢复", alias={"取消拒绝", "恢复免责"})
+    async def on_cmd_restore(self, event: AstrMessageEvent):
+        """自助解除拒绝状态（受「允许自助恢复」开关限制）。"""
+        self._capture_bot(event)
+        user_id = self._ev(event, "get_sender_id", "sender_id")
+        if not user_id:
+            return
+        if not self._has_rejected_record(user_id):
+            yield event.plain_result("您当前没有被拒绝的记录。")
+            return
+        if self._get_cfg_int("reject_self_restore", 1) != 1:
+            yield event.plain_result("管理员已关闭自助恢复，如需恢复请联系群管理员。")
+            return
+        self._clear_rejection(user_id)
+        logger.info(f"[{PLUGIN_NAME}] 用户 {user_id} 通过指令解除了拒绝状态")
+        yield event.plain_result("✅ 已解除拒绝状态。发送「同意」即可完成免责协议确认。")
 
     # ---------- 扫描：覆盖群里没签过的老成员 ----------
 
@@ -668,7 +841,7 @@ class DisclaimerPlugin(Star):
         if bot is None:
             return "无法获取 bot 实例（请等机器人收到一条消息后再试）"
         members = await bot.call_action("get_group_member_list", group_id=int(group_id))
-        stats = {"private": 0, "agreed": 0, "whitelist": 0, "skip": 0, "failed": 0}
+        stats = {"private": 0, "agreed": 0, "whitelist": 0, "skip": 0, "failed": 0, "rejected": 0}
         total = 0
         for m in members or []:
             uid = str(m.get("user_id", "") or "")
@@ -695,6 +868,8 @@ class DisclaimerPlugin(Star):
                 await asyncio.sleep(max(self._get_cfg_int("scan_delay_seconds", 1), 0))
             elif decision == "agreed":
                 stats["agreed"] += 1
+            elif decision == "rejected":
+                stats["rejected"] += 1
             elif decision == "exempt":
                 stats["whitelist"] += 1
             elif decision == "skip":
@@ -702,7 +877,8 @@ class DisclaimerPlugin(Star):
         failed_txt = f"（失败 {stats['failed']}，常见原因：该群禁止创建临时对话）" if stats["failed"] else ""
         return (f"扫描完成：共处理 {total} 名成员\n"
                 f"私聊发送 {stats['private']} 条{failed_txt}\n"
-                f"已同意跳过 {stats['agreed']} · 白名单 {stats['whitelist']} · 窗口期内已发 {stats['skip']}")
+                f"已同意跳过 {stats['agreed']} · 已拒绝跳过 {stats['rejected']} · "
+                f"白名单 {stats['whitelist']} · 窗口期内已发 {stats['skip']}")
 
     async def _scan_all_groups(self):
         """自动扫描机器人所在的所有群（白名单群跳过）。"""
@@ -759,6 +935,10 @@ class DisclaimerPlugin(Star):
                 "use_temp_chat": self._get_cfg_int("use_temp_chat", 1) == 1,
                 "scan_delay_seconds": self._get_cfg_int("scan_delay_seconds", 1),
                 "block_llm": self._get_cfg_int("block_llm", 1) == 1,
+                "reject_enabled": self._get_cfg_int("reject_enabled", 1) == 1,
+                "reject_keywords": self._get_cfg("reject_keywords", DEFAULT_REJECT_KEYWORDS),
+                "reject_text": self._get_cfg("reject_text", DEFAULT_REJECT_TEXT),
+                "reject_self_restore": self._get_cfg_int("reject_self_restore", 1) == 1,
             })
         except Exception as e:
             logger.error(f"[{PLUGIN_NAME}] api_get_config 异常: {e}")
@@ -831,6 +1011,7 @@ class DisclaimerPlugin(Star):
             window = self._get_cfg_int("window_min", 5) * 60
             self._execute("DELETE FROM pending WHERE created_at < ?", (now - window,))
             agreed = self._query("SELECT COUNT(*) FROM users")[0][0]
+            rejected = self._query("SELECT COUNT(*) FROM rejected")[0][0]
             pending_all = self._query("SELECT COUNT(*) FROM pending")[0][0]
             rows = self._query(
                 "SELECT group_id, channel, COUNT(*) FROM pending WHERE created_at >= ? GROUP BY group_id, channel",
@@ -842,6 +1023,7 @@ class DisclaimerPlugin(Star):
                 group_slots.setdefault(key, {})[channel] = cnt
             return json_response({
                 "agreed_count": agreed,
+                "rejected_count": rejected,
                 "pending_count": pending_all,
                 "group_slots": group_slots,
                 "window_min": self._get_cfg_int("window_min", 5),
@@ -872,4 +1054,52 @@ class DisclaimerPlugin(Star):
             return json_response({"status": "ok"})
         except Exception as e:
             logger.error(f"[{PLUGIN_NAME}] api_reset_all 异常: {e}")
+            return error_response(str(e))
+
+    async def api_get_rejected(self):
+        """已拒绝（静默过滤）用户列表。"""
+        try:
+            rows = self._query(
+                "SELECT user_id, rejected_at, source, times FROM rejected ORDER BY rejected_at DESC"
+            )
+            items = [
+                {
+                    "user_id": r[0],
+                    "rejected_at": r[1],
+                    "source": r[2] or "",
+                    "times": r[3] or 1,
+                }
+                for r in rows
+            ]
+            return json_response({"items": items, "count": len(items)})
+        except Exception as e:
+            logger.error(f"[{PLUGIN_NAME}] api_get_rejected 异常: {e}")
+            return error_response(str(e))
+
+    async def api_add_rejected(self):
+        """手动把用户标记为拒绝（静默过滤）。"""
+        try:
+            p = await request.json(default={})
+            uid = str(p.get("user_id", "")).strip()
+            if not uid:
+                return error_response("user_id required")
+            self._record_rejection(uid, str(p.get("source", "") or "manual"))
+            logger.info(f"[{PLUGIN_NAME}] 管理员手动将 {uid} 标记为拒绝")
+            return json_response({"status": "ok"})
+        except Exception as e:
+            logger.error(f"[{PLUGIN_NAME}] api_add_rejected 异常: {e}")
+            return error_response(str(e))
+
+    async def api_del_rejected(self):
+        """解除用户拒绝状态（恢复其消息处理）。"""
+        try:
+            p = await request.json(default={})
+            uid = str(p.get("user_id", "")).strip()
+            if not uid:
+                return error_response("user_id required")
+            self._execute("DELETE FROM rejected WHERE user_id=?", (uid,))
+            logger.info(f"[{PLUGIN_NAME}] 管理员解除了 {uid} 的拒绝状态")
+            return json_response({"status": "ok"})
+        except Exception as e:
+            logger.error(f"[{PLUGIN_NAME}] api_del_rejected 异常: {e}")
             return error_response(str(e))

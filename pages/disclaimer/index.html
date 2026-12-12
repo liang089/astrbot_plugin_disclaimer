@@ -34,6 +34,34 @@
       <input type="text" id="confirm-text">
     </div>
     <div class="form-group">
+      <label><input type="checkbox" id="block-llm" style="width:auto;margin-right:6px"> 未同意用户禁止使用 LLM（AI 功能）</label>
+      <p class="hint">开启后，尚未同意免责协议（且不在白名单）的用户发送消息时，机器人不会调用 AI 回复，仅提示免责协议；回复「同意」后恢复正常使用。</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>拒绝（静默过滤）</h2>
+    <div class="form-group">
+      <label><input type="checkbox" id="reject-enabled" style="width:auto;margin-right:6px"> 启用拒绝功能</label>
+      <p class="hint">开启后，用户可回复拒绝关键词表示拒绝协议。拒绝后该用户将被<b>完全静默过滤</b>：不再向其发送协议、不回复其任何普通消息、不触发 AI（该状态对所有群聊与私聊生效）。</p>
+    </div>
+    <div class="form-group">
+      <label for="reject-keywords">拒绝关键词（逗号分隔）</label>
+      <input type="text" id="reject-keywords" placeholder="拒绝,我拒绝,拒绝协议,不同意,不接受">
+    </div>
+    <div class="form-group">
+      <label for="reject-text">拒绝成功回复（留空则不回复，保持完全静默）</label>
+      <textarea id="reject-text" rows="4"></textarea>
+    </div>
+    <div class="form-group">
+      <label><input type="checkbox" id="reject-self-restore" style="width:auto;margin-right:6px"> 允许用户自助恢复</label>
+      <p class="hint">开启后，被拒绝的用户回复「同意」或发送 <code>/免责恢复</code> 即可自行恢复；关闭后只能由管理员在本页「拒绝名单」中解除。</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>转私聊与临时会话</h2>
+    <div class="form-group">
       <label for="transfer-text">转私聊引导语（可选，留空则直接发协议正文）</label>
       <input type="text" id="transfer-text">
     </div>
@@ -44,11 +72,6 @@
     <div class="form-group">
       <label><input type="checkbox" id="use-temp-chat" style="width:auto;margin-right:6px"> 转私聊使用 QQ 临时会话（临时对话）</label>
       <p class="hint">临时会话无需添加好友即可触达群成员，大群请保持开启；关闭后改用普通私聊，仅对已是好友的用户有效。</p>
-    </div>
-  </section>
-    <div class="form-group">
-      <label><input type="checkbox" id="block-llm" style="width:auto;margin-right:6px"> 未同意用户禁止使用 LLM（AI 功能）</label>
-      <p class="hint">开启后，尚未同意免责协议（且不在白名单）的用户发送消息时，机器人不会调用 AI 回复，仅提示免责协议；回复「同意」后恢复正常使用。</p>
     </div>
   </section>
 
@@ -77,7 +100,7 @@
       <label for="scan-delay">每条私聊发送间隔（秒，防 QQ 风控，大群建议 1-2）</label>
       <input type="number" id="scan-delay" min="0" step="0.1" value="1">
     </div>
-    <p class="hint">定时扫描机器人所在的所有群，自动向尚未签署协议的成员（含长期不说话的老成员）<b>私聊</b>发送免责协议，不占用群内并发名额；同样受白名单豁免。也可由群主/管理员在群内发送 <code>/免责扫描</code> 立即触发；机器人被拉入新群时也会自动触发一次扫描。</p>
+    <p class="hint">定时扫描机器人所在的所有群，自动向尚未签署协议的成员（含长期不说话的老成员）<b>私聊</b>发送免责协议，不占用群内并发名额；同样受白名单豁免，已拒绝的用户会被自动跳过。也可由群主/管理员在群内发送 <code>/免责扫描</code> 立即触发；机器人被拉入新群时也会自动触发一次扫描。</p>
   </section>
 
   <div class="actions">
@@ -103,9 +126,22 @@
   </section>
 
   <section class="card">
+    <h2>拒绝名单（静默过滤中）</h2>
+    <p class="hint">名单内的用户消息会被完全过滤：不发送协议、不回复、不触发 AI。可在此手动标记或解除拒绝。</p>
+    <div class="wl-form">
+      <input type="text" id="rej-id" placeholder="QQ号">
+      <button class="btn danger" id="btn-rej-add">+ 标记拒绝</button>
+    </div>
+    <div id="rej-list" class="wl-list">
+      <div class="empty">加载中...</div>
+    </div>
+  </section>
+
+  <section class="card">
     <h2>数据管理</h2>
     <div class="stat-grid">
       <div class="stat"><span class="stat-num" id="stat-agreed">0</span><span class="stat-label">已同意人数</span></div>
+      <div class="stat"><span class="stat-num danger" id="stat-rejected">0</span><span class="stat-label">已拒绝人数</span></div>
       <div class="stat"><span class="stat-num" id="stat-pending">0</span><span class="stat-label">待确认进程</span></div>
     </div>
     <div id="group-slots" class="group-slots"></div>
@@ -121,7 +157,8 @@
 
   <p class="footer-hint">
     触发方式：新人入群 / 群内未同意成员发言 / 私聊首次接触 / 手动发送 <code>/免责</code> / 管理员 <code>/免责扫描</code>（全群覆盖）<br>
-    用户回复「同意」即完成确认，全局生效（所有群与私聊无需重复确认）。
+    用户回复「同意」即完成确认，全局生效（所有群与私聊无需重复确认）<br>
+    用户回复「拒绝」即被静默过滤，需管理员解除或发送 <code>/免责恢复</code> 恢复
   </p>
 </div>
 <div id="toast" class="toast"></div>
